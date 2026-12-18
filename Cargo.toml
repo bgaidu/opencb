@@ -1,0 +1,29 @@
+[package]
+name = "opencode-migrator"
+version = "0.0.1"
+edition = "2021"
+description = "opencode 备份还原助手 - Backup and restore OpenCode configuration, sessions and related data on Windows"
+license = "GPL-3.0-only"
+authors = ["bgaidu"]
+repository = "https://github.com/bgaidu/opencb"
+
+[dependencies]
+eframe = "0.31"
+egui = "0.31"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["clock"] }
+walkdir = "2.5"
+sha2 = "0.10"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["ico"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

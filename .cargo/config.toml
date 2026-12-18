@@ -1,0 +1,9 @@
+[build]
+# 将构建产物放在项目目录之外，避免“备份项目”时把几百 MB 的 target 一起打包。
+target-dir = "D:/opencode-migrator-target"
+
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
