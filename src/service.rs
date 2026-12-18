@@ -7,7 +7,10 @@ pub fn opencode_processes() -> Vec<String> {
         let text = String::from_utf8_lossy(&o.stdout);
         for line in text.lines() {
             let lower = line.to_lowercase();
-            if lower.contains("opencode") && !lower.contains("opencode-migrator") {
+            if lower.contains("opencode")
+                && !lower.contains("opencode-migrator")
+                && !lower.contains("opencode_migrator")
+            {
                 out.push(line.trim().to_string());
             }
         }

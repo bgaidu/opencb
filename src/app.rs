@@ -38,6 +38,8 @@ struct Settings {
     stop_service: bool,
     verify: bool,
     items: BTreeMap<String, bool>,
+    #[serde(default)]
+    project_dirs: Vec<String>,
 }
 
 impl Default for Settings {
@@ -61,6 +63,7 @@ impl Default for Settings {
             stop_service: true,
             verify: true,
             items,
+            project_dirs: Vec::new(),
         }
     }
 }
@@ -116,6 +119,7 @@ pub struct App {
     loaded: Option<LoadedBackup>,
     restore_items: BTreeMap<String, bool>,
     restore_mode: RestoreMode,
+    restore_project_targets: BTreeMap<String, String>,
     restore_stop: bool,
     restore_restart: bool,
     restore_verify: bool,
@@ -145,6 +149,7 @@ impl App {
             loaded: None,
             restore_items: BTreeMap::new(),
             restore_mode: RestoreMode::Current,
+            restore_project_targets: BTreeMap::new(),
             restore_stop: true,
             restore_restart: true,
             restore_verify: true,
@@ -216,9 +221,38 @@ impl App {
     }
 
     fn start_backup(&mut self) {
+        let mut project_dirs: Vec<PathBuf> = Vec::new();
+        if *self.settings.items.get("project").unwrap_or(&false) {
+            for raw in &self.settings.project_dirs {
+                let text = raw.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let p = PathBuf::from(text);
+                if !p.exists() || !p.is_dir() {
+                    let msg = format!(
+                        "项目目录不存在或不是文件夹 / invalid project folder: {}",
+                        p.display()
+                    );
+                    self.status = msg.clone();
+                    self.push_log(msg);
+                    return;
+                }
+                project_dirs.push(p);
+            }
+            if project_dirs.is_empty() {
+                let msg =
+                    "已勾选项目目录，请先添加至少一个项目 / add at least one project folder"
+                        .to_string();
+                self.status = msg.clone();
+                self.push_log(msg);
+                return;
+            }
+        }
         let opts = BackupOptions {
             items: self.settings.items.clone(),
             target_dir: PathBuf::from(&self.settings.target_dir),
+            project_dirs,
             make_zip: self.settings.make_zip,
             stop_service: self.settings.stop_service,
             verify: self.settings.verify,
@@ -247,14 +281,47 @@ impl App {
     }
 
     fn start_restore(&mut self) {
-        let Some(loaded) = self.loaded.take() else {
+        if self.loaded.is_none() {
             self.status = t(self.lang, "请先加载备份", "Load a backup first").to_string();
             return;
+        }
+        if self.restore_mode == RestoreMode::Current {
+            if let Some(loaded) = &self.loaded {
+                for item in &loaded.manifest.items {
+                    let checked = *self.restore_items.get(&item.id).unwrap_or(&false);
+                    if checked && restore::is_project_item(&item.id) {
+                        let ok = self
+                            .restore_project_targets
+                            .get(&item.id)
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false);
+                        if !ok {
+                            let msg = format!(
+                                "请为项目选择还原目标文件夹 / choose a restore folder for: {}",
+                                item.source
+                            );
+                            self.status = msg.clone();
+                            self.push_log(msg);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let Some(loaded) = self.loaded.take() else {
+            return;
         };
+        let project_targets: BTreeMap<String, PathBuf> = self
+            .restore_project_targets
+            .iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(k, v)| (k.clone(), PathBuf::from(v.trim())))
+            .collect();
         let opts = RestoreOptions {
             backup_path: PathBuf::from(&self.restore_path),
             items: self.restore_items.clone(),
             mode: self.restore_mode,
+            project_targets,
             stop_service: self.restore_stop,
             restart_service: self.restore_restart,
             verify: self.restore_verify,
@@ -281,8 +348,13 @@ impl App {
         match restore::load_backup(&p) {
             Ok(l) => {
                 self.restore_items.clear();
+                self.restore_project_targets.clear();
                 for it in &l.manifest.items {
                     self.restore_items.insert(it.id.clone(), true);
+                    if restore::is_project_item(&it.id) {
+                        self.restore_project_targets
+                            .insert(it.id.clone(), String::new());
+                    }
                 }
                 self.push_log(format!(
                     "已加载备份 / Loaded backup: {} items",
@@ -424,6 +496,92 @@ impl App {
                     ui.end_row();
                 }
             });
+
+        if *self.settings.items.get("project").unwrap_or(&false) {
+            ui.add_space(4.0);
+            let lang = self.lang;
+            ui.group(|ui| {
+                ui.label(
+                    egui::RichText::new(t(
+                        lang,
+                        "项目目录（可添加多个，将备份整个项目文件夹）",
+                        "Project folders (multiple allowed; entire folder is backed up)",
+                    ))
+                    .strong(),
+                );
+                if self.settings.project_dirs.is_empty() {
+                    ui.label(
+                        egui::RichText::new(t(
+                            lang,
+                            "尚未选择项目，点击“添加项目”选择文件夹。",
+                            "No project selected yet. Click \"Add project\" to choose a folder.",
+                        ))
+                        .weak(),
+                    );
+                }
+                let mut remove_idx: Option<usize> = None;
+                for i in 0..self.settings.project_dirs.len() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{}.", i + 1));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.project_dirs[i])
+                                .desired_width(430.0)
+                                .hint_text(t(lang, "项目文件夹路径", "Project folder path")),
+                        );
+                        if ui.button(t(lang, "浏览...", "Browse...")).clicked() {
+                            let mut dlg = rfd::FileDialog::new();
+                            let cur = self.settings.project_dirs[i].trim();
+                            if !cur.is_empty() && PathBuf::from(cur).exists() {
+                                dlg = dlg.set_directory(cur);
+                            }
+                            if let Some(dir) = dlg.pick_folder() {
+                                self.settings.project_dirs[i] = dir.display().to_string();
+                            }
+                        }
+                        if ui.button(t(lang, "删除", "Remove")).clicked() {
+                            remove_idx = Some(i);
+                        }
+                    });
+                    let path_text = self.settings.project_dirs[i].trim().to_string();
+                    if !path_text.is_empty() {
+                        let p = PathBuf::from(&path_text);
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            if !p.exists() || !p.is_dir() {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(190, 60, 60),
+                                    t(lang, "目录不存在", "Folder not found"),
+                                );
+                            } else if paths::has_opencode_project_config(&p) {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(40, 140, 70),
+                                    t(
+                                        lang,
+                                        "检测到 OpenCode 项目配置",
+                                        "OpenCode project config detected",
+                                    ),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(t(
+                                        lang,
+                                        "未检测到项目级 OpenCode 配置（仍会备份整个项目）",
+                                        "No project-level OpenCode config detected (entire folder will still be backed up)",
+                                    ))
+                                    .weak(),
+                                );
+                            }
+                        });
+                    }
+                }
+                if let Some(i) = remove_idx {
+                    self.settings.project_dirs.remove(i);
+                }
+                if ui.button(t(lang, "添加项目", "Add project")).clicked() {
+                    self.settings.project_dirs.push(String::new());
+                }
+            });
+        }
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -586,6 +744,76 @@ impl App {
                     });
             });
 
+            let project_items: Vec<(String, String, String)> = self
+                .loaded
+                .as_ref()
+                .map(|l| {
+                    l.manifest
+                        .items
+                        .iter()
+                        .filter(|i| restore::is_project_item(&i.id))
+                        .map(|i| (i.id.clone(), i.label.clone(), i.source.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !project_items.is_empty() {
+                ui.add_space(4.0);
+                match self.restore_mode {
+                    RestoreMode::Original => {
+                        for (_, label, source) in &project_items {
+                            ui.label(format!("{} → {}", label, source));
+                        }
+                    }
+                    RestoreMode::Current => {
+                        let lang = self.lang;
+                        ui.label(
+                            egui::RichText::new(t(
+                                lang,
+                                "项目还原目标（每个项目单独选择目标文件夹）",
+                                "Project restore targets (choose a folder for each project)",
+                            ))
+                            .strong(),
+                        );
+                        for (id, label, source) in &project_items {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{} →", label));
+                                let target = self.restore_project_targets.entry(id.clone()).or_default();
+                                ui.add(
+                                    egui::TextEdit::singleline(target)
+                                        .desired_width(360.0)
+                                        .hint_text(t(
+                                            lang,
+                                            "还原目标文件夹",
+                                            "Restore target folder",
+                                        )),
+                                );
+                                if ui.button(t(lang, "浏览...", "Browse...")).clicked() {
+                                    let mut dlg = rfd::FileDialog::new();
+                                    let cur = target.trim();
+                                    if !cur.is_empty() && PathBuf::from(cur).exists() {
+                                        dlg = dlg.set_directory(cur);
+                                    }
+                                    if let Some(dir) = dlg.pick_folder() {
+                                        *target = dir.display().to_string();
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{}: {}",
+                                        t(lang, "原路径", "Original"),
+                                        source
+                                    ))
+                                    .weak(),
+                                );
+                            });
+                        }
+                    }
+                }
+            }
+
             ui.horizontal(|ui| {
                 ui.checkbox(
                     &mut self.restore_stop,
@@ -640,11 +868,10 @@ impl App {
         ));
         ui.add_space(6.0);
 
-        let rows: [(&str, &str, &PathBuf); 6] = [
+        let rows: [(&str, &str, &PathBuf); 5] = [
             ("配置 / Config", "配置 / Config", &self.paths.config),
             ("数据 / Data", "数据 / Data", &self.paths.data),
             ("系统 / System", "系统 / System", &self.paths.system),
-            ("项目 / Project", "项目 / Project", &self.paths.project),
             ("临时 / Temp", "临时 / Temp", &self.paths.temp),
             ("数据库 / DB", "数据库 / DB", &self.paths.db),
         ];
@@ -757,8 +984,8 @@ fn item_hint(lang: Lang, id: &str) -> &'static str {
         ),
         "project" => t(
             lang,
-            "D:\\soft\\myapp\\myqiandao：当前项目目录",
-            "D:\\soft\\myapp\\myqiandao: current project folder",
+            "手动选择要备份的一个或多个项目文件夹（整个目录）",
+            "Manually choose one or more project folders (entire folder)",
         ),
         "temp" => t(
             lang,

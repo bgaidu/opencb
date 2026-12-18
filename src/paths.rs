@@ -13,7 +13,6 @@ pub struct ResolvedPaths {
     pub cache: PathBuf,
     pub system: PathBuf,
     pub db: PathBuf,
-    pub project: PathBuf,
     pub temp: PathBuf,
     pub opencode_exe: Option<PathBuf>,
 }
@@ -69,7 +68,6 @@ pub fn resolve() -> ResolvedPaths {
         None => data.join("opencode.db"),
     };
 
-    let project = PathBuf::from(r"D:\soft\myapp\myqiandao");
     let temp = PathBuf::from(r"D:\Personal\Temp\opencode");
 
     ResolvedPaths {
@@ -80,8 +78,26 @@ pub fn resolve() -> ResolvedPaths {
         cache,
         system,
         db,
-        project,
         temp,
         opencode_exe: find_opencode_exe(),
     }
+}
+
+/// 检测项目内是否存在 OpenCode 项目级配置（参考 HuaShen 的识别范围）。
+pub fn has_opencode_project_config(root: &std::path::Path) -> bool {
+    const MARKERS: &[&str] = &[
+        "opencode.json",
+        "opencode.jsonc",
+        ".opencode/opencode.json",
+        ".opencode/opencode.jsonc",
+        ".opencode/agent",
+        ".opencode/agents",
+        ".opencode/command",
+        ".opencode/commands",
+        ".opencode/skill",
+        ".opencode/skills",
+        ".opencode/plugin",
+        ".opencode/plugins",
+    ];
+    root.is_dir() && MARKERS.iter().any(|rel| root.join(rel).exists())
 }

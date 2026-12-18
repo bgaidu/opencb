@@ -1,6 +1,6 @@
 [package]
 name = "opencode-migrator"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 description = "opencode 备份还原助手 - Backup and restore OpenCode configuration, sessions and related data on Windows"
 license = "GPL-3.0-only"

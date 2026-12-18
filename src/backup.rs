@@ -16,6 +16,7 @@ use crate::util::{self, CopyStats};
 pub struct BackupOptions {
     pub items: BTreeMap<String, bool>,
     pub target_dir: PathBuf,
+    pub project_dirs: Vec<PathBuf>,
     pub make_zip: bool,
     pub stop_service: bool,
     pub verify: bool,
@@ -41,66 +42,107 @@ pub struct CredMapEntry {
 }
 
 struct PlanItem {
-    id: &'static str,
-    label: &'static str,
+    id: String,
+    label: String,
     src: PathBuf,
-    dest: &'static str,
+    dest: String,
     kind: &'static str,
 }
 
-fn build_plan(opts: &BackupOptions, paths: &ResolvedPaths) -> Vec<PlanItem> {
+fn validate_projects(opts: &BackupOptions) -> Result<Vec<PathBuf>> {
+    if !opts.item("project") {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for raw in &opts.project_dirs {
+        let text = raw.to_string_lossy().trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let p = PathBuf::from(text);
+        if !p.exists() {
+            bail!("项目目录不存在 / project folder not found: {}", p.display());
+        }
+        if !p.is_dir() {
+            bail!("项目路径不是文件夹 / project path is not a folder: {}", p.display());
+        }
+        let key = util::win_path(&p)
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .to_lowercase();
+        if seen.iter().any(|s| s == &key) {
+            continue;
+        }
+        seen.push(key);
+        out.push(p);
+    }
+    if out.is_empty() {
+        bail!("已勾选项目目录，请先添加至少一个项目 / project selected but no project folder chosen");
+    }
+    Ok(out)
+}
+
+fn build_plan(opts: &BackupOptions, paths: &ResolvedPaths, projects: &[PathBuf]) -> Vec<PlanItem> {
     let mut v = Vec::new();
     if opts.item("config") {
         v.push(PlanItem {
-            id: "config",
-            label: "配置 / Config",
+            id: "config".to_string(),
+            label: "配置 / Config".to_string(),
             src: paths.config.clone(),
-            dest: "config",
+            dest: "config".to_string(),
             kind: "dir",
         });
     }
     if opts.item("data") {
         v.push(PlanItem {
-            id: "data",
-            label: "会话与数据 / Data",
+            id: "data".to_string(),
+            label: "会话与数据 / Data".to_string(),
             src: paths.data.clone(),
-            dest: "data",
+            dest: "data".to_string(),
             kind: "dir",
         });
     }
     if opts.item("system") {
         v.push(PlanItem {
-            id: "system",
-            label: "系统级配置 / System config",
+            id: "system".to_string(),
+            label: "系统级配置 / System config".to_string(),
             src: paths.system.clone(),
-            dest: "system",
+            dest: "system".to_string(),
             kind: "dir",
         });
     }
     if opts.item("project") {
-        v.push(PlanItem {
-            id: "project",
-            label: "项目目录 / Project",
-            src: paths.project.clone(),
-            dest: "project",
-            kind: "dir",
-        });
+        for (idx, project) in projects.iter().enumerate() {
+            let name = project
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("project");
+            v.push(PlanItem {
+                id: format!("project-{}", idx + 1),
+                label: format!("项目 / Project: {name}"),
+                src: project.clone(),
+                dest: format!("projects/{}", idx + 1),
+                kind: "dir",
+            });
+        }
     }
     if opts.item("temp") {
         v.push(PlanItem {
-            id: "temp",
-            label: "临时分析产物 / Temp artifacts",
+            id: "temp".to_string(),
+            label: "临时分析产物 / Temp artifacts".to_string(),
             src: paths.temp.clone(),
-            dest: "temp",
+            dest: "temp".to_string(),
             kind: "dir",
         });
     }
     if opts.item("creds") {
         v.push(PlanItem {
-            id: "creds",
-            label: "凭据文件 / Credentials",
+            id: "creds".to_string(),
+            label: "凭据文件 / Credentials".to_string(),
             src: paths.home.clone(),
-            dest: "creds",
+            dest: "creds".to_string(),
             kind: "creds",
         });
     }
@@ -182,16 +224,37 @@ pub fn run_backup(
     tx: &Sender<JobMsg>,
     cancel: &AtomicBool,
 ) -> Result<String> {
+    run_backup_inner(opts, paths, tx, cancel, true)
+}
+
+#[cfg(test)]
+pub(crate) fn run_backup_for_test(
+    opts: &BackupOptions,
+    paths: &ResolvedPaths,
+    tx: &Sender<JobMsg>,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    run_backup_inner(opts, paths, tx, cancel, false)
+}
+
+fn run_backup_inner(
+    opts: &BackupOptions,
+    paths: &ResolvedPaths,
+    tx: &Sender<JobMsg>,
+    cancel: &AtomicBool,
+    enforce_running: bool,
+) -> Result<String> {
     let log = |s: String| {
         let _ = tx.send(JobMsg::Log(s));
     };
 
+    let projects = validate_projects(opts)?;
     if opts.target_dir.as_os_str().is_empty() {
         bail!("请选择备份目标目录 / choose a backup target folder");
     }
     util::ensure_dir(&opts.target_dir)?;
 
-    if service::is_running() {
+    if enforce_running && service::is_running() {
         if opts.stop_service {
             log("检测到 OpenCode 正在运行，尝试停止服务...".to_string());
             service::stop_service()?;
@@ -208,7 +271,7 @@ pub fn run_backup(
         bail!("操作已取消 / cancelled");
     }
 
-    let plan = build_plan(opts, paths);
+    let plan = build_plan(opts, paths, &projects);
     if plan.is_empty() {
         bail!("没有选择任何备份项 / nothing selected");
     }
@@ -263,7 +326,7 @@ pub fn run_backup(
             bail!("操作已取消 / cancelled");
         }
 
-        let dest_dir = staging.join(item.dest);
+        let dest_dir = staging.join(&item.dest);
         let stats = if item.kind == "creds" {
             backup_creds(paths, &staging, cancel)?
         } else if !item.src.exists() {
@@ -306,10 +369,10 @@ pub fn run_backup(
         }
 
         manifest.items.push(ManifestItem {
-            id: item.id.to_string(),
-            label: item.label.to_string(),
+            id: item.id.clone(),
+            label: item.label.clone(),
             source: item.src.display().to_string(),
-            dest: item.dest.to_string(),
+            dest: item.dest.clone(),
             kind: item.kind.to_string(),
             file_count: stats.files,
             bytes: stats.bytes,

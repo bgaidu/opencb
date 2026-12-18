@@ -8,10 +8,12 @@ mod manifest;
 mod paths;
 mod restore;
 mod service;
+#[cfg(test)]
+mod tests;
 mod util;
 
 pub const APP_NAME: &str = "opencode备份还原助手";
-pub const APP_VERSION: &str = "v0.0.01";
+pub const APP_VERSION: &str = env!("APP_VERSION");
 pub const AUTHOR: &str = "bgaidu";
 pub const REPO_URL: &str = "https://github.com/bgaidu/opencb";
 

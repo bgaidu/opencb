@@ -23,9 +23,14 @@ pub struct RestoreOptions {
     pub backup_path: PathBuf,
     pub items: BTreeMap<String, bool>,
     pub mode: RestoreMode,
+    pub project_targets: BTreeMap<String, PathBuf>,
     pub stop_service: bool,
     pub restart_service: bool,
     pub verify: bool,
+}
+
+pub fn is_project_item(id: &str) -> bool {
+    id == "project" || id.starts_with("project-")
 }
 
 impl RestoreOptions {
@@ -90,7 +95,6 @@ fn target_for(id: &str, paths: &ResolvedPaths) -> Option<PathBuf> {
         "config" => Some(paths.config.clone()),
         "data" => Some(paths.data.clone()),
         "system" => Some(paths.system.clone()),
-        "project" => Some(paths.project.clone()),
         "temp" => Some(paths.temp.clone()),
         "creds" => Some(paths.home.clone()),
         _ => None,
@@ -228,6 +232,28 @@ pub fn run_restore(
     tx: &Sender<JobMsg>,
     cancel: &AtomicBool,
 ) -> Result<String> {
+    run_restore_inner(opts, loaded, paths, tx, cancel, true)
+}
+
+#[cfg(test)]
+pub(crate) fn run_restore_for_test(
+    opts: &RestoreOptions,
+    loaded: &LoadedBackup,
+    paths: &ResolvedPaths,
+    tx: &Sender<JobMsg>,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    run_restore_inner(opts, loaded, paths, tx, cancel, false)
+}
+
+fn run_restore_inner(
+    opts: &RestoreOptions,
+    loaded: &LoadedBackup,
+    paths: &ResolvedPaths,
+    tx: &Sender<JobMsg>,
+    cancel: &AtomicBool,
+    enforce_running: bool,
+) -> Result<String> {
     let log = |s: String| {
         let _ = tx.send(JobMsg::Log(s));
     };
@@ -243,7 +269,25 @@ pub fn run_restore(
         bail!("没有选择要还原的项目 / nothing selected");
     }
 
-    if service::is_running() {
+    if opts.mode == RestoreMode::Current {
+        for item in &selected {
+            if is_project_item(&item.id) {
+                let ok = opts
+                    .project_targets
+                    .get(&item.id)
+                    .map(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(false);
+                if !ok {
+                    bail!(
+                        "请为项目选择还原目标文件夹 / choose a restore target folder for project: {}",
+                        item.source
+                    );
+                }
+            }
+        }
+    }
+
+    if enforce_running && service::is_running() {
         if opts.stop_service {
             log("检测到 OpenCode 正在运行，尝试停止服务...".to_string());
             service::stop_service()?;
@@ -280,7 +324,21 @@ pub fn run_restore(
             bail!("操作已取消 / cancelled");
         }
 
-        let dest = if opts.mode == RestoreMode::Current {
+        let dest = if is_project_item(&item.id) {
+            if opts.mode == RestoreMode::Original {
+                PathBuf::from(&item.source)
+            } else {
+                opts.project_targets
+                    .get(&item.id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "请为项目选择还原目标文件夹 / choose a restore target folder for project: {}",
+                            item.source
+                        )
+                    })?
+            }
+        } else if opts.mode == RestoreMode::Current {
             match target_for(&item.id, paths) {
                 Some(p) => p,
                 None => {
@@ -291,6 +349,19 @@ pub fn run_restore(
         } else {
             PathBuf::from(&item.source)
         };
+
+        if dest.as_os_str().is_empty() {
+            bail!(
+                "还原目标路径为空 / restore target is empty: {}",
+                item.label
+            );
+        }
+        if util::is_subpath(&loaded.root, &dest) || util::is_subpath(&dest, &loaded.root) {
+            bail!(
+                "还原目标不能与备份目录重叠 / restore target must not overlap the backup folder: {}",
+                dest.display()
+            );
+        }
 
         pre_backup(
             item, &dest, &pre_dir, paths, &loaded.root, &oh, opts.mode, cancel, &log,

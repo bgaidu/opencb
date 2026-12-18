@@ -1,8 +1,8 @@
-# opencode备份还原助手 v0.0.01
+# opencode备份还原助手 v0.0.02
 
 - 作者：bgaidu
 - 仓库：https://github.com/bgaidu/opencb
-- 版本：`v0.0.01`（窗口标题与“关于”菜单中显示）
+- 版本：`v0.0.02`（由根目录 `VERSION` 驱动，窗口标题、exe 文件属性与“关于”菜单自动同步）
 - 许可：GPL-3.0（见 `LICENSE`）
 
 基于 Rust + `eframe/egui` 的 Windows 桌面工具，用于在重装系统或换机时**备份 / 还原 OpenCode 的配置、会话历史与相关数据**。界面支持中文 / English 实时切换。
@@ -14,16 +14,32 @@
   - OpenCode 全局配置：`%USERPROFILE%\.config\opencode`（`opencode.jsonc`、`service.json`、`agents/`、`skills/`、`plugins/` 等）
   - 会话与本地数据：`%USERPROFILE%\.local\share\opencode`（`opencode.db` + `-wal` + `-shm`、`tool-output/`、`snapshot/`、`shell/`、`log/`、`repos/`）
   - 系统级配置：`%ProgramData%\opencode`
-  - 项目目录：`D:\soft\myapp\myqiandao`
+  - 项目目录：在“备份”页手动添加一个或多个项目文件夹（不再写死当前工程目录，列表保存在设置中），**备份整个项目文件夹**；添加时会参考 HuaShen 检测项目内 `opencode.json(.jsonc)`、`.opencode/opencode.json` 及 agents / commands / skills / plugins，仅作提示，不影响备份任意文件夹
   - 临时分析产物：`D:\Personal\Temp\opencode`（HAR 分析中间文件）
   - 凭据文件：`.ssh`、`.gitconfig`、配置中 `{file:...}` 引用的密钥文件
 - **还原**：
-  - 选择备份文件夹或 `.zip`，加载 `manifest.json` 预览清单
+  - 选择备份文件夹或 `.zip`，加载 `manifest.json` 预览清单（兼容旧版单个 `project` 项的备份）
   - 按项勾选还原；目标路径可选“当前机器路径”或“原始路径”
+  - 项目项选择“当前机器路径”时，需要为每个项目单独选择目标文件夹；选择“原始路径”时还原到 `manifest.json` 记录的原路径
   - 自动停止/重启服务（需 `opencode` 在 PATH 中）
   - 还原前自动把当前数据备份到备份目录旁 `.pre-restore-<时间戳>/`
   - 校验数据库 SHA-256
 - **其他**：进度条、取消、日志、设置持久化、以管理员身份重启、打开目录。
+
+## 版本与发布
+
+- 版本号唯一来源是仓库根目录的 `VERSION`（当前 `0.0.02`）。
+- `build.rs` 读取 `VERSION`，自动注入程序内 `APP_VERSION`（显示为 `v0.0.02`）以及 exe 的 `FileVersion` / `ProductVersion`（`0.0.2`）。
+- 发布时使用脚本自动递增版本、构建并推送（默认补丁号保留两位：`v0.0.02` → `v0.0.03`，满 99 进位到 `v0.1.00`）：
+
+```powershell
+# 提交说明可选；访问 GitHub 需要代理时传入 -Proxy（或提前设置 HTTPS_PROXY 环境变量）
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1 "feat: ..." -Proxy http://127.0.0.1:7890
+```
+
+脚本步骤：检查并递增 `VERSION` → 同步 `Cargo.toml` 的语义化 version（如 `0.0.2`）→ `cargo build --release` 并复制 exe 到 `dist\` → `git add -A` / `commit` → 打标签 `v0.0.0x` → 推送 `main` 与标签。任一步失败会恢复版本文件与 `Cargo.toml`，不会留下半成品提交。
+
+脚本会自动把 `%USERPROFILE%\.opencode-migrator-tools\mingw64\bin` 加入 PATH（若存在），并设置 `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=rust-lld`。
 
 ## 构建
 
@@ -39,14 +55,15 @@ cargo build --release
 > - `AppIcon.ico` 通过 `build.rs` + `winresource` 编译进 exe（图标与版本信息），需 `windres` 可调用 `gcc` 预处理。
 > - 本机已把 `dlltool.exe`、`windres.exe`、`ar.exe` 及依赖 DLL 放入 GNU 工具链的 `bin` 目录；`build.rs` 会自动从 `RUSTC` 路径推导并使用该目录下的 `windres`/`ar`。
 > - 若 PATH 中存在 MinGW 的 `gcc.exe`，rustc 默认会改用 `gcc` 链接；此时需设置 `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=rust-lld`（或确保 MinGW 含完整 crt/import 库）。
+> - 本机 MinGW-w64 GCC 安装在 `%USERPROFILE%\.opencode-migrator-tools\mingw64`（由清华 TUNA 的 MSYS2 `gcc`、`gmp`、`mpfr`、`isl`、`mpc` 包解压组装）；若该目录不存在，需自行安装 MinGW-w64 GCC 并确保 `gcc.exe` 在 PATH 中，或修改 `scripts\release.ps1` 中的路径。
 > - `.cargo/config.toml` 将 crates.io 源替换为 `rsproxy.cn` 镜像（国内下载更快），并把 `target-dir` 指到 `D:/opencode-migrator-target`（避免备份项目时包含构建产物）；如不需要可修改/删除。
 > - 如果换用 `x86_64-pc-windows-msvc` 工具链，需要安装 Visual Studio 的 “C++ 生成工具” 工作负载和 Windows SDK（提供 `link.exe`、`rc.exe` 与 `kernel32.lib` 等）。
 
 ## 使用
 
 1. 关闭 OpenCode（或勾选“自动停止服务”）。
-2. 在“备份”页勾选需要的项目，选择目标目录，点击“开始备份”。
-3. 重装后运行本程序，在“还原”页选择备份文件夹或 zip → “加载备份” → 勾选要还原的项目 → “开始还原”。
+2. 在“备份”页勾选需要的项目，选择目标目录；若勾选“项目目录”，点击“添加项目”选择一个或多个项目文件夹（可浏览或直接填路径），点击“开始备份”。
+3. 重装后运行本程序，在“还原”页选择备份文件夹或 zip → “加载备份” → 勾选要还原的项目 → 选择还原模式（项目项在“当前机器路径”模式下需逐个选择目标文件夹）→ “开始还原”。
 4. 如还原了 `%ProgramData%\opencode`，需要在管理员权限下运行本程序（或在“设置”页点击“以管理员重启”）。
 
 ## 关于 HAR 分析的历史产物保存在哪里
@@ -70,13 +87,16 @@ cargo build --release
 ## 目录结构
 
 ```
-build.rs        编译 Windows 资源（AppIcon.ico 图标、版本信息）
+build.rs        编译 Windows 资源（AppIcon.ico 图标、版本信息）；读取 VERSION 注入版本号
+VERSION         唯一版本号来源（如 0.0.02 → 程序显示 v0.0.02）
+scripts/
+  release.ps1   自动递增版本、构建、提交、打标签并推送的发布脚本
 AppIcon.ico     应用图标（exe / 窗口）
 src/
   main.rs       入口、窗口标题与图标、版本号/作者/仓库常量
   app.rs        egui 界面、关于窗口、设置、任务调度
   i18n.rs       中英双语文案
-  paths.rs      OpenCode / 项目路径解析
+  paths.rs      OpenCode 路径解析与项目内 OpenCode 配置检测
   backup.rs     备份引擎
   restore.rs    还原引擎
   archive.rs    zip 打包/解包
