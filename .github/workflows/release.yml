@@ -1,0 +1,159 @@
+name: Release & Cleanup
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write   # 创建 Release、上传资产
+  actions: write    # 删除旧 workflow runs / artifacts
+
+env:
+  CARGO_TERM_COLOR: always
+  KEEP_DAYS: '3'
+
+jobs:
+  # ---------- 1. 校验 tag ----------
+  validate:
+    name: Validate Tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.get_version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract version from tag
+        id: get_version
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${VERSION}"
+
+      - name: Validate semantic version
+        run: |
+          VERSION="${{ steps.get_version.outputs.version }}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]]; then
+            echo "::error::Invalid semantic version: $VERSION (expected vX.Y.Z)"
+            exit 1
+          fi
+
+  # ---------- 2. 多平台编译 ----------
+  build:
+    name: Build ${{ matrix.target }}
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}-release
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }} --locked
+
+      - name: Package binary (Unix)
+        if: matrix.os != 'windows-latest'
+        run: |
+          set -euo pipefail
+          cd "target/${{ matrix.target }}/release"
+          tar -czf "../../../release-${{ matrix.target }}.tar.gz" *
+
+      - name: Package binary (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          Set-Location "target/${{ matrix.target }}/release"
+          7z a "../../../release-${{ matrix.target }}.zip" *
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: release-${{ matrix.target }}.${{ matrix.archive }}
+          retention-days: 3   # 新产物 3 天后自动过期
+
+  # ---------- 3. 创建 Release ----------
+  release:
+    name: Create GitHub Release
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Release ${{ needs.validate.outputs.version }}
+          generate_release_notes: true
+          files: |
+            artifacts/**/*.tar.gz
+            artifacts/**/*.zip
+
+  # ---------- 4. 发布后清理 3 天前旧记录 ----------
+  cleanup-after-release:
+    name: Cleanup Old Runs & Artifacts
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      CURRENT_RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Delete workflow runs older than 3 days (except current)
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u -d "${KEEP_DAYS} days ago" +%Y-%m-%dT%H:%M:%SZ)
+          echo "Cutoff: $cutoff"
+
+          gh api --paginate "/repos/${REPO}/actions/runs?per_page=100" \
+            --jq '.workflow_runs[]
+                  | select(.created_at < "'"$cutoff"'")
+                  | select(.id != '"${CURRENT_RUN_ID}"')
+                  | [.id, .name, .created_at] | @tsv' |
+          while IFS=$'\t' read -r id name created; do
+            echo "Deleting workflow run #$id ($name, created $created)"
+            gh api --method DELETE "/repos/${REPO}/actions/runs/$id" || true
+          done
+
+      - name: Delete artifacts older than 3 days
+        run: |
+          set -euo pipefail
+          cutoff_epoch=$(date -u -d "${KEEP_DAYS} days ago" +%s)
+
+          gh api --paginate "/repos/${REPO}/actions/artifacts?per_page=100" \
+            --jq '.artifacts[] | [.id, .created_at, .name] | @tsv' |
+          while IFS=$'\t' read -r id created name; do
+            created_epoch=$(date -u -d "$created" +%s)
+            if [ "$created_epoch" -lt "$cutoff_epoch" ]; then
+              echo "Deleting artifact #$id ($name, created $created)"
+              gh api --method DELETE "/repos/${REPO}/actions/artifacts/$id" || true
+            fi
+          done
