@@ -1,0 +1,70 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # 仓库根目录的 rust-toolchain.toml 面向本地 GNU 构建；
+  # CI 使用 windows-latest 自带的 MSVC 工具链覆盖它，免去安装 MinGW。
+  RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+  # 覆盖 .cargo/config.toml 里的 D:/opencode-migrator-target。
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  build:
+    name: Windows x64 release build
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (MSVC)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --no-self-update
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Test
+        shell: pwsh
+        run: |
+          cargo test --release --locked --config .github/ci-cargo-config.toml
+
+      - name: Build release
+        shell: pwsh
+        run: |
+          cargo build --release --locked --config .github/ci-cargo-config.toml
+
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:CARGO_TARGET_DIR "release/opencode-migrator.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Executable not found: $exe"
+          }
+          $expected = (Get-Content VERSION -Raw).Trim()
+          $expectedSemver = (($expected -split '\.' | ForEach-Object { [int]$_ }) -join '.')
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Host "VERSION=$expected FileVersion=$($vi.FileVersion) ProductVersion=$($vi.ProductVersion) Size=$((Get-Item $exe).Length)"
+          if ($vi.FileVersion -ne $expectedSemver -or $vi.ProductVersion -ne $expectedSemver) {
+            throw "Resource version mismatch: expected $expectedSemver, got FileVersion=$($vi.FileVersion) ProductVersion=$($vi.ProductVersion)"
+          }
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-migrator-windows-x64
+          path: ${{ env.CARGO_TARGET_DIR }}/release/opencode-migrator.exe
+          if-no-files-found: error
+          retention-days: 30

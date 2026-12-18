@@ -1,5 +1,7 @@
 # opencode备份还原助手 v0.0.02
 
+[![Build](https://github.com/bgaidu/opencb/actions/workflows/build.yml/badge.svg)](https://github.com/bgaidu/opencb/actions/workflows/build.yml)
+
 - 作者：bgaidu
 - 仓库：https://github.com/bgaidu/opencb
 - 版本：`v0.0.02`（由根目录 `VERSION` 驱动，窗口标题、exe 文件属性与“关于”菜单自动同步）
@@ -58,6 +60,15 @@ cargo build --release
 > - 本机 MinGW-w64 GCC 安装在 `%USERPROFILE%\.opencode-migrator-tools\mingw64`（由清华 TUNA 的 MSYS2 `gcc`、`gmp`、`mpfr`、`isl`、`mpc` 包解压组装）；若该目录不存在，需自行安装 MinGW-w64 GCC 并确保 `gcc.exe` 在 PATH 中，或修改 `scripts\release.ps1` 中的路径。
 > - `.cargo/config.toml` 将 crates.io 源替换为 `rsproxy.cn` 镜像（国内下载更快），并把 `target-dir` 指到 `D:/opencode-migrator-target`（避免备份项目时包含构建产物）；如不需要可修改/删除。
 > - 如果换用 `x86_64-pc-windows-msvc` 工具链，需要安装 Visual Studio 的 “C++ 生成工具” 工作负载和 Windows SDK（提供 `link.exe`、`rc.exe` 与 `kernel32.lib` 等）。
+
+## 持续集成（GitHub Actions）
+
+每次 `git push`（任意分支/标签）或手动触发都会运行 `.github/workflows/build.yml`：
+
+- 运行环境：`windows-latest`，使用 `stable-x86_64-pc-windows-msvc` 工具链（通过 `RUSTUP_TOOLCHAIN` 覆盖仓库里的 GNU 工具链，并设置 `CARGO_TARGET_DIR` 覆盖本地 `D:/opencode-migrator-target`）。
+- 步骤：`cargo test --release --locked` → `cargo build --release --locked` → 校验 exe 的 `FileVersion` / `ProductVersion` 与 `VERSION` 一致 → 上传 artifact `opencode-migrator-windows-x64`（保留 30 天）。
+- CI 中通过 `--config .github/ci-cargo-config.toml` 改用官方 crates.io，不依赖本地的 rsproxy 镜像。
+- 构建结果和可下载的 exe 见仓库的 Actions 页面；README 顶部的 Build 徽章显示最近一次构建状态。
 
 ## 使用
 

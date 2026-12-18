@@ -1,0 +1,4 @@
+# CI 专用：仓库内 .cargo/config.toml 将 crates.io 替换为 rsproxy 镜像，
+# 这里把该替换源的地址改为官方 crates.io，避免 GitHub Actions 访问国内镜像。
+[source.rsproxy-sparse]
+registry = "sparse+https://index.crates.io/"
